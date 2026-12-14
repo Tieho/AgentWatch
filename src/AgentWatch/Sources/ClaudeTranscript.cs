@@ -139,6 +139,13 @@ public sealed partial class ClaudeTranscript
 
     /// <summary>Timestamp of the latest assistant or user entry seen.</summary>
     private DateTimeOffset? _lastEntryAt;
+    /// <summary>Shell calls (not subagents), by tool use id.</summary>
+    private readonly HashSet<string> _shellCalls = new();
+    /// <summary>
+    /// Earliest start of a shell that a call refused before it ran (denied, blocked by a hook) left unused: Claude
+    /// Code runs the next shell call in it.
+    /// </summary>
+    private DateTimeOffset? _unusedShellSince;
 
     private void HandleAssistant(JsonElement msg, DateTimeOffset ts, DateTimeOffset? prevEntryAt)
     {
@@ -178,6 +185,15 @@ public sealed partial class ClaudeTranscript
             string description = Str(input, "description") ?? FirstLine(command, 100);
             bool bg = input.ValueKind == JsonValueKind.Object && input.TryGetProperty("run_in_background", out var rib) && rib.ValueKind == JsonValueKind.True;
 
+            // The shell starts once the call begins streaming: after the entry before it was written.
+            DateTimeOffset? spawnAfter = prevEntryAt is { } prev && prev < ts ? (prev > ts.AddMinutes(-2) ? prev : ts.AddMinutes(-2)) : null;
+            if (!isAgent)
+            {
+                _shellCalls.Add(id);
+                if (_unusedShellSince is { } unused && unused < (spawnAfter ?? ts)) spawnAfter = unused;
+                _unusedShellSince = null;
+            }
+
             _byToolUse[id] = new TaskRecord
             {
                 Key = "claude:" + id,
@@ -188,8 +204,7 @@ public sealed partial class ClaudeTranscript
                 Description = isAgent ? "Subagent: " + description : description,
                 Command = isAgent ? FirstLine(command, 300) : command,
                 StartedAt = ts,
-                // The shell starts once the call begins streaming: after the entry before it was written.
-                SpawnAfter = prevEntryAt is { } prev && prev < ts ? (prev > ts.AddMinutes(-2) ? prev : ts.AddMinutes(-2)) : null,
+                SpawnAfter = spawnAfter,
                 IsBackground = bg,
                 MessageId = messageId,
             };
@@ -238,6 +253,9 @@ public sealed partial class ClaudeTranscript
                 // Claude prefixes failed shell results with "Exit code N"; don't scan the command's own output.
                 var em = ExitCodeRegex().Match(text.Length > 40 ? text[..40] : text);
                 if (em.Success && em.Index < 5) task.ExitCode = int.Parse(em.Groups[1].Value);
+                // No exit code: refused before it ran, so the shell started for it waits for the next call.
+                else if (!interrupted && _shellCalls.Contains(id))
+                    _unusedShellSince = task.SpawnAfter ?? task.StartedAt;
             }
 
             if (interrupted) task.Finish(AgentTaskStatus.Stopped, ts, "interrupted");
