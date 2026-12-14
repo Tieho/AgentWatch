@@ -54,7 +54,7 @@ public sealed class ProcessMatcher
         named.Remove(Environment.ProcessId);
         // Git Bash processes go in as extra roots so they are captured even when their Windows parent is gone.
         var forest = ProcessTree.Capture(agentRoots.Concat(msys.Select(m => m.WinPid)).Concat(named),
-            running.Min(t => t.StartedAt).AddSeconds(-5), agentRoots.ToHashSet());
+            running.Min(EarliestSpawn), agentRoots.ToHashSet());
         RelinkMsys(forest, msys, agentRoots);
 
         List<ProcInfo> ChildrenOf(IEnumerable<int> roots) => roots
@@ -71,7 +71,11 @@ public sealed class ProcessMatcher
 
             bool Near(ProcInfo c, TaskSnapshot t) =>
                 // Transcript timestamps and process start differ a little; long-lived children (MCP servers) predate the task.
-                c.Created >= t.StartedAt.AddSeconds(-5) && (c.Created - t.StartedAt).TotalSeconds < 30;
+                c.Created >= EarliestSpawn(t) && (c.Created - t.StartedAt).TotalSeconds < 30;
+            // Closest first, but a shell started while the call streamed (before it was written) beats one started
+            // after it, which may belong to the next call of the same message.
+            (bool, double) Closeness(ProcInfo c, TaskSnapshot t) =>
+                (c.Created > t.StartedAt.AddMilliseconds(500), Math.Abs((c.Created - t.StartedAt).TotalSeconds));
             bool Free(ProcInfo c) => !taken.Contains((c.Pid, c.Created.UtcTicks));
 
             void Take(TaskSnapshot t, TaskProcs st, ProcInfo shell)
@@ -99,15 +103,15 @@ public sealed class ProcessMatcher
             // (commands started in the same second must not swap shells).
             foreach (var t in unmatched)
             {
-                var c = candidates.Where(c => Free(c) && c.Created >= t.StartedAt.AddSeconds(-5) && MentionsCommand(c, t.Command))
-                    .OrderBy(c => Math.Abs((c.Created - t.StartedAt).TotalSeconds)).FirstOrDefault();
+                var c = candidates.Where(c => Free(c) && c.Created >= EarliestSpawn(t) && MentionsCommand(c, t.Command))
+                    .OrderBy(c => Closeness(c, t)).FirstOrDefault();
                 if (c != null) Take(t, State(t.Key), c);
             }
             foreach (var t in unmatched.Where(t => !shells.ContainsKey(t.Key)))
             {
                 var st = State(t.Key);
                 var c = candidates.Where(c => Free(c) && Near(c, t))
-                    .OrderBy(c => Math.Abs((c.Created - t.StartedAt).TotalSeconds)).FirstOrDefault();
+                    .OrderBy(c => Closeness(c, t)).FirstOrDefault();
                 if (c != null) { Take(t, st, c); continue; }
 
                 // The Claude process is alive but has no shell at all from when this command started (not even one
@@ -219,6 +223,16 @@ public sealed class ProcessMatcher
             target.Children.Add(node);
             forest.Roots.Remove(m.WinPid);
         }
+    }
+
+    /// <summary>
+    /// The earliest a task's shell can have started: Claude Code starts it while the call is still streaming, so
+    /// up to the time the entry before the call was written; otherwise a little before the recorded start.
+    /// </summary>
+    private static DateTimeOffset EarliestSpawn(TaskSnapshot t)
+    {
+        var slack = t.StartedAt.AddSeconds(-5);
+        return t.SpawnAfter is { } a && a.AddSeconds(-1) < slack ? a.AddSeconds(-1) : slack;
     }
 
     private TaskProcs State(string key)

@@ -15,6 +15,11 @@ public sealed class TaskRecord
     public string Description { get; set; } = "";
     public string Command { get; set; } = "";
     public DateTimeOffset StartedAt { get; set; }
+    /// <summary>
+    /// The earliest its process can have started, when that is before <see cref="StartedAt"/>: Claude Code starts a
+    /// shell while the tool call is still streaming, and only writes the call to the transcript once it is complete.
+    /// </summary>
+    public DateTimeOffset? SpawnAfter { get; set; }
     public DateTimeOffset? EndedAt { get; set; }
     public AgentTaskStatus Status { get; set; } = AgentTaskStatus.Running;
     public bool IsBackground { get; set; }
@@ -47,7 +52,7 @@ public sealed class TaskRecord
     }
 
     public TaskSnapshot ToSnapshot() => new(Key, Source, SessionName, Project, Description, Command,
-        StartedAt, EndedAt, Status, IsBackground, OutputFile, ExitCode, StatusDetail, SessionKey);
+        StartedAt, EndedAt, Status, IsBackground, OutputFile, ExitCode, StatusDetail, SessionKey, SpawnAfter);
 }
 
 public sealed record TaskSnapshot(
@@ -64,7 +69,8 @@ public sealed record TaskSnapshot(
     string? OutputFile,
     int? ExitCode,
     string? StatusDetail,
-    string SessionKey = "")
+    string SessionKey = "",
+    DateTimeOffset? SpawnAfter = null)
 {
     public TimeSpan Duration => (EndedAt ?? DateTimeOffset.Now) - StartedAt;
 }

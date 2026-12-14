@@ -110,8 +110,11 @@ public sealed partial class ClaudeTranscript
             DateTimeOffset? ts = null;
             if (Str(root, "timestamp") is { } tsStr && DateTimeOffset.TryParse(tsStr, out var parsed)) ts = parsed;
 
+            var prevEntryAt = _lastEntryAt;
+            if (ts is { } entryTs && (type == "assistant" || type == "user")) _lastEntryAt = entryTs;
+
             if (type == "assistant" && root.TryGetProperty("message", out var msg))
-                HandleAssistant(msg, ts ?? DateTimeOffset.Now);
+                HandleAssistant(msg, ts ?? DateTimeOffset.Now, prevEntryAt);
             else if (type == "user" && hasToolResult && root.TryGetProperty("message", out var umsg))
             {
                 HandleToolResults(root, umsg, ts ?? DateTimeOffset.Now);
@@ -134,7 +137,10 @@ public sealed partial class ClaudeTranscript
         }
     }
 
-    private void HandleAssistant(JsonElement msg, DateTimeOffset ts)
+    /// <summary>Timestamp of the latest assistant or user entry seen.</summary>
+    private DateTimeOffset? _lastEntryAt;
+
+    private void HandleAssistant(JsonElement msg, DateTimeOffset ts, DateTimeOffset? prevEntryAt)
     {
         string? messageId = Str(msg, "id");
         if (messageId != null && messageId != _lastAssistantMessageId)
@@ -182,6 +188,8 @@ public sealed partial class ClaudeTranscript
                 Description = isAgent ? "Subagent: " + description : description,
                 Command = isAgent ? FirstLine(command, 300) : command,
                 StartedAt = ts,
+                // The shell starts once the call begins streaming: after the entry before it was written.
+                SpawnAfter = prevEntryAt is { } prev && prev < ts ? (prev > ts.AddMinutes(-2) ? prev : ts.AddMinutes(-2)) : null,
                 IsBackground = bg,
                 MessageId = messageId,
             };
