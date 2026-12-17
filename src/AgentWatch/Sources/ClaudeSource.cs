@@ -17,6 +17,7 @@ public sealed class ClaudeSource
     {
         public required string SessionId;
         public int Pid;
+        public long? ProcStart;
         public string Name = "";
         public string Cwd = "";
         public bool Alive;
@@ -54,6 +55,7 @@ public sealed class ClaudeSource
                     _sessions[sf.SessionId] = st = new SessionState { SessionId = sf.SessionId };
                 st.Alive = true;
                 st.Pid = sf.Pid;
+                st.ProcStart = sf.ProcStart;
                 st.DiedAt = DateTimeOffset.MaxValue;
                 st.Name = string.IsNullOrWhiteSpace(sf.Name) ? System.IO.Path.GetFileName(sf.Cwd.TrimEnd('\\', '/')) : sf.Name;
                 st.Cwd = sf.Cwd;
@@ -68,6 +70,11 @@ public sealed class ClaudeSource
 
         foreach (var st in _sessions.Values.ToList())
         {
+            // A session file that couldn't be read this time (Claude Code rewriting it) doesn't end the session: only
+            // its process exiting does, or that process now running another session (/clear).
+            if (!seen.Contains(st.SessionId) && st.Alive && !_sessions.Values.Any(o => o != st && o.Pid == st.Pid && seen.Contains(o.SessionId)) &&
+                IsAlive(st.Pid, st.ProcStart))
+                seen.Add(st.SessionId);
             if (!seen.Contains(st.SessionId) && st.Alive)
             {
                 st.Alive = false;
